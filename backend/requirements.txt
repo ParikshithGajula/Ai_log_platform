@@ -1,14 +1,12 @@
-fastapi>=0.110.0      # Web framework for APIs  
-uvicorn[standard]==0.29.0  # Runs FastAPI  
-pymongo==4.7.2        # Connects to MongoDB  
-motor==3.4.0          # Asynchronous MongoDB driver  
-pydantic>=2.7.0       # Validates data formats  
-python-dotenv==1.0.1  # Loads .env file  
-openai==1.30.1        # Calls OpenAI API  
-faiss-cpu>=1.7.0      # AI library for similarity searches  
-celery==5.4.0         # Background task queue  
-redis==5.0.4          # In-memory cache  
-python-multipart==0.0.9  # Handles file uploads  
-numpy==1.26.4         # Scientific computing library
-httpx==0.27.0         # Async HTTP client
-pytest==8.3.4         # Unit tests (parser/anomaly, no DB required)
+fastapi>=0.115,<1
+uvicorn[standard]>=0.34,<1
+pymongo>=4.9,<4.14
+motor>=3.7,<4
+pydantic>=2.7,<3
+python-dotenv>=1.0,<2
+openai>=1.66,<3
+celery[redis]>=5.6,<6
+redis>=6.1,<7
+python-multipart>=0.0.18,<1
+httpx>=0.28.1,<1
+pytest>=8,<9

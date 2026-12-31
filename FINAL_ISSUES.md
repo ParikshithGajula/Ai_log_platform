@@ -1,5 +1,7 @@
 # Top 5 Issues Beginners Hit at the End of the Project
 
+> Historical prototype notes. These examples are illustrative, not current verification results. See [README.md](README.md) and [UPGRADE_NOTES.md](UPGRADE_NOTES.md) for the current implementation and commands.
+
 ---
 
 ## Issue 1 — "Connection refused" when running `e2e_test.py`

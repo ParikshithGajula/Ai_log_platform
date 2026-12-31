@@ -1,5 +1,7 @@
 # What You Built 🎉
 
+> Historical prototype notes. These examples are illustrative, not current verification results. See [README.md](README.md) and [UPGRADE_NOTES.md](UPGRADE_NOTES.md) for the current implementation and commands.
+
 ---
 
 ## Congratulations

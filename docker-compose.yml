@@ -1,54 +1,58 @@
+x-backend-env: &backend-env
+  MONGO_URI: mongodb://mongodb:27017
+  MONGO_DB: log_platform
+  REDIS_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/0
+  MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10485760}
+  APP_API_TOKEN: ${APP_API_TOKEN:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o}
+  LOG_TTL_DAYS: ${LOG_TTL_DAYS:-}
+
 services:
   mongodb:
     image: mongo:7
-    ports: [ "27017:27017" ]
-    volumes: [ mongo_data:/data/db ]
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: [mongo_data:/data/db]
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
-      interval: 15s
+      interval: 5s
       timeout: 5s
-      retries: 5
-    # (explain: named volume keeps data between restarts)
-
+      retries: 12
   redis:
     image: redis:7-alpine
-    ports: [ "6379:6379" ]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: [redis_data:/data]
+    command: ["redis-server", "--appendonly", "yes"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-
+      interval: 5s
+      timeout: 3s
+      retries: 12
   backend:
     build: ./backend
-    ports: [ "8000:8000" ]
+    ports: ["127.0.0.1:8000:8000"]
+    environment: *backend-env
     depends_on:
-      mongodb: { condition: service_healthy }
-      redis: { condition: service_healthy }
-    env_file: ./backend/.env.docker
-    # (explain: backend waits for healthy mongo + redis before starting)
-
+      mongodb: {condition: service_healthy}
+      redis: {condition: service_healthy}
   worker:
     build: ./backend
-    command: celery -A celery_worker worker --loglevel=info
+    command: ["celery", "-A", "celery_worker:celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    environment: *backend-env
     depends_on:
-      mongodb: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      backend: { condition: service_started }
-    env_file: ./backend/.env.docker
-    # (explain: same image as backend but runs
-    #  celery instead of uvicorn)
-
+      backend: {condition: service_healthy}
+    healthcheck:
+      disable: true
   frontend:
     build:
       context: ./frontend
       args:
-        # Vite bakes the API URL at build time — override for prod:
-        # docker compose build --build-arg VITE_API_URL=https://your-backend.onrender.com
-        - VITE_API_URL=${VITE_API_URL:-http://localhost:8000}
-        - VITE_BASE_PATH=${VITE_BASE_PATH:-/}
-    ports: [ "3000:80" ]
-    depends_on: [ backend ]
-
+        VITE_API_URL: ${VITE_API_URL:-/api}
+        VITE_BASE_PATH: /
+    ports: ["127.0.0.1:3000:80"]
+    depends_on:
+      backend: {condition: service_healthy}
 volumes:
   mongo_data:
+  redis_data:

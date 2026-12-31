@@ -1,182 +1,163 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { getAnalytics, getLogs } from './api/client';
-import StatCards from './components/StatCards';
-import AnomalyChart from './components/AnomalyChart';
-import LogUploader from './components/LogUploader';
-import LogTable from './components/LogTable';
-import AskAI from './components/AskAI';
+import { useCallback, useEffect, useState, lazy, Suspense } from 'react'
+import { errorMessage, getAnalytics, getHealth, getLogs, setToken } from './api/client'
+import StatCards from './components/StatCards'
+import LogUploader from './components/LogUploader'
+import LogTable from './components/LogTable'
+import AskAI from './components/AskAI'
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const AnomalyChart = lazy(() => import('./components/AnomalyChart'))
+const initialFilters = { service: '', level: '', min_anomaly_score: 0, search: '', job_id: '' }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
-  const [analytics, setAnalytics] = useState({});
-  const [logs, setLogs] = useState([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
-  const [filters, setFilters] = useState({});
-  const [health, setHealth] = useState(false);
-  const analyticsIntervalRef = useRef(null);
+  const [activeTab, setActiveTab] = useState('dashboard')
+  const [analytics, setAnalytics] = useState(null)
+  const [logs, setLogs] = useState({ logs: [], total: 0, pages: 0 })
+  const [page, setPage] = useState(1)
+  const [filters, setFilters] = useState(initialFilters)
+  const [window, setWindow] = useState('all')
+  const [health, setHealth] = useState(null)
+  const [analyticsError, setAnalyticsError] = useState('')
+  const [logsError, setLogsError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [refresh, setRefresh] = useState(0)
+  const [accessToken, setAccessToken] = useState('')
+  const [selectedLogs, setSelectedLogs] = useState([])
+  const refreshData = useCallback(() => setRefresh(n => n + 1), [])
 
-  // Fetch analytics data
-  const fetchAnalytics = async () => {
-    try {
-      const data = await getAnalytics();
-      setAnalytics(data);
-    } catch (error) {
-      console.error('Error fetching analytics:', error);
-    }
-  };
-
-  // Fetch logs with filters
-  const fetchLogs = async (pageNum = 1, filtersObj = filters) => {
-    try {
-      const response = await getLogs({
-        page: pageNum,
-        ...filtersObj,
-      });
-      setLogs(response.logs || []);
-      setTotal(response.total || 0);
-      setPage(pageNum);
-      setPages(response.pages || 1);
-    } catch (error) {
-      console.error('Error fetching logs:', error);
-    }
-  };
-
-  // Check backend health
-  const checkHealth = async () => {
-    try {
-      const response = await fetch(`${API_URL}/health`);
-      setHealth(response.ok);
-    } catch {
-      setHealth(false);
-    }
-  };
-
-  // On mount: fetch initial data and set up auto-refresh
   useEffect(() => {
-    const init = async () => {
-      await fetchAnalytics();
-      await fetchLogs(1);
-      await checkHealth();
-    };
-
-    init();
-
-    // Auto-refresh analytics every 30 seconds
-    analyticsIntervalRef.current = setInterval(() => {
-      fetchAnalytics();
-      checkHealth();
-    }, 30000);
-
-    return () => {
-      if (analyticsIntervalRef.current) {
-        clearInterval(analyticsIntervalRef.current);
+    const controller = new AbortController()
+    async function update() {
+      try {
+        const result = await getHealth(controller.signal)
+        if (!controller.signal.aborted) setHealth(result)
+      } catch {
+        if (!controller.signal.aborted) setHealth({ status: 'offline' })
       }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    }
+    update()
+    const id = setInterval(update, 30000)
+    return () => { clearInterval(id); controller.abort() }
+  }, [refresh])
 
-  // Handle uploader completion
-  const handleUploadComplete = () => {
-    fetchAnalytics();
-    fetchLogs(1);
-  };
+  useEffect(() => {
+    const controller = new AbortController()
+    async function update() {
+      try {
+        const result = await getAnalytics(window, controller.signal)
+        if (!controller.signal.aborted) {
+          setAnalytics(result)
+          setAnalyticsError('')
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setAnalytics(null)
+          setAnalyticsError(errorMessage(error))
+        }
+      }
+    }
+    update()
+    const id = setInterval(update, 30000)
+    return () => { clearInterval(id); controller.abort() }
+  }, [window, refresh])
 
-  // Handle filter changes
-  const handleFilterChange = (newFilters) => {
-    setFilters(newFilters);
-    fetchLogs(1, newFilters);
-  };
+  useEffect(() => {
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      setLoading(true)
+      try {
+        const data = await getLogs({ ...filters, page }, controller.signal)
+        if (!controller.signal.aborted) {
+          setLogs(data)
+          setLogsError('')
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setLogs({ logs: [], total: 0, pages: 0 })
+          setLogsError(errorMessage(error))
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
+    }, 250)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [filters, page, refresh])
 
-  // Handle page changes
-  const handlePageChange = (newPage) => {
-    fetchLogs(newPage, filters);
-  };
+  const handleUploadComplete = useCallback(job => {
+    setPage(1)
+    setFilters({ ...initialFilters, job_id: job.job_id })
+    refreshData()
+  }, [refreshData])
 
+  const analyzeLog = log => { setSelectedLogs([log._id]); setActiveTab('askai') }
+  const saveToken = event => {
+    event.preventDefault()
+    setToken(accessToken)
+    setAccessToken('')
+    refreshData()
+  }
+
+  const status = health?.status || 'checking'
+  const tabs = [{ id: 'dashboard', label: 'Overview' }, { id: 'logs', label: 'Monitor' }, { id: 'askai', label: 'AI Analysis' }]
   return (
-    <div className="min-h-screen bg-bg text-text relative overflow-hidden">
-      {/* Background Glow Orbs */}
-      <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-[#10b98110] rounded-full blur-[120px] pointer-events-none animate-float" />
-      <div className="absolute bottom-[-10%] right-[-10%] w-[35%] h-[35%] bg-[#00d4ff10] rounded-full blur-[100px] pointer-events-none animate-float" style={{ animationDelay: '-2s' }} />
-
-      {/* Navbar */}
+    <div className="min-h-screen bg-bg text-text">
       <nav className="navbar">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <div className="w-10 h-10 bg-accent rounded-xl flex items-center justify-center text-xl shadow-[0_0_20px_rgba(16,185,129,0.3)]">
-              ⚡
-            </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight">AI Log Platform</h1>
-              <p className="text-[10px] text-muted uppercase tracking-[0.2em] font-semibold">Intelligent Observability</p>
-            </div>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap gap-4 items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-accent text-bg rounded-xl flex items-center justify-center text-xl">⚡</div>
+            <div><h1 className="text-xl font-bold">AI Log Platform</h1><p className="text-xs text-muted">Intelligent observability</p></div>
           </div>
-
-          <div className="flex items-center gap-8">
-            <div className="flex gap-2">
-              {[
-                { id: 'dashboard', label: 'Overview' },
-                { id: 'logs', label: 'Monitor' },
-                { id: 'askai', label: 'AI Analysis' },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`tab-button ${activeTab === tab.id ? 'active' : ''}`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-3 bg-white/5 px-4 py-2 rounded-full border border-white/10">
-              <span
-                className={`w-2 h-2 rounded-full ${health ? 'bg-success shadow-[0_0_8px_#10b981] animate-pulse' : 'bg-error shadow-[0_0_8px_#f43f5e]'}`}
-              />
-              <span className="text-xs font-medium text-muted"> {health ? 'Live' : 'Offline'}</span>
-            </div>
+          <div className="flex items-center flex-wrap gap-2">
+            {tabs.map(tab => <button key={tab.id} onClick={() => setActiveTab(tab.id)}
+              aria-current={activeTab === tab.id ? 'page' : undefined}
+              className={`tab-button ${activeTab === tab.id ? 'active' : ''}`}>{tab.label}</button>)}
+          </div>
+          <div role="status" className="flex items-center gap-2 text-xs text-muted">
+            <span className={`w-2 h-2 rounded-full ${status === 'ok' ? 'bg-success' : status === 'checking' ? 'bg-warn' : 'bg-error'}`} />
+            {status === 'ok' ? 'Live' : status === 'degraded' ? 'Degraded' : status === 'checking' ? 'Connecting…' : 'Offline'}
           </div>
         </div>
       </nav>
-
-      {/* Main content */}
-      <main className="max-w-7xl mx-auto px-6 py-10 relative z-10">
-        {/* Dashboard Tab */}
-        {activeTab === 'dashboard' && (
-          <div className="space-y-10">
-            <StatCards analytics={analytics} />
-            <div className="glass-card">
-              <h2 className="text-lg font-bold mb-6">Log Frequency Trends</h2>
-              <AnomalyChart data={analytics.hourly_breakdown || analytics.hourly_data || []} />
-            </div>
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {health?.auth_required && <form onSubmit={saveToken} className="glass-card flex flex-wrap gap-3 items-center">
+          <label htmlFor="access-token" className="text-sm">Access token</label>
+          <input id="access-token" type="password" autoComplete="off" value={accessToken}
+            onChange={event => setAccessToken(event.target.value)} placeholder="Enter dashboard token"
+            className="flex-1 min-w-32 rounded-lg bg-white/5 border border-white/10 px-3 py-2"/>
+          <button className="btn-primary" type="submit">Connect</button>
+          <button type="button" onClick={() => { setToken(''); refreshData() }} className="text-muted text-sm">Clear token</button>
+        </form>}
+        {health && status !== 'ok' && <div role="alert" className="p-4 border border-warn/30 bg-warn/5 rounded-lg text-sm">
+          {status === 'degraded' ? `MongoDB: ${health.mongodb ? 'online' : 'unavailable'} · Redis: ${health.redis ? 'online' : 'unavailable'}` : 'Cannot connect to the API.'}
+          <button className="ml-3 underline" onClick={refreshData}>Retry</button>
+        </div>}
+        {activeTab === 'dashboard' && <section className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-xl font-bold">Overview</h2>
+            <label className="text-sm text-muted">Time range <select className="ml-2 bg-bg border border-border rounded-lg p-2" value={window} onChange={e => setWindow(e.target.value)}>
+              <option value="all">All logs</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option>
+            </select></label>
           </div>
-        )}
-
-        {/* Logs Tab */}
-        {activeTab === 'logs' && (
-          <div className="space-y-8 animate-fadeIn">
-            <LogUploader onComplete={handleUploadComplete} />
-            <LogTable
-              logs={logs}
-              total={total}
-              page={page}
-              pages={pages}
-              onFilterChange={handleFilterChange}
-              onPageChange={handlePageChange}
-            />
-          </div>
-        )}
-
-        {/* Ask AI Tab */}
-        {activeTab === 'askai' && (
-          <div className="animate-fadeIn">
-            <AskAI />
-          </div>
-        )}
+          {analyticsError ? <p role="alert" className="glass-card text-error">{analyticsError} <button className="underline" onClick={refreshData}>Retry</button></p>
+            : analytics ? <>
+              <StatCards analytics={analytics}/>
+              <div className="glass-card"><h2 className="text-lg font-bold mb-4">Latest 24 active hours (UTC)</h2>
+                <Suspense fallback={<p>Loading chart…</p>}><AnomalyChart data={analytics.hourly_breakdown}/></Suspense>
+              </div>
+              <div className="glass-card"><h2 className="text-lg font-bold mb-4">Top services</h2>
+                {analytics.top_services?.length ? analytics.top_services.map(item => <div className="flex justify-between py-2 border-b border-border" key={item.service}><span>{item.service}</span><span className="font-mono">{item.count}</span></div>) : <p className="text-muted">No logs in this time range.</p>}
+              </div>
+            </> : <p role="status">Loading analytics…</p>}
+        </section>}
+        {/* Keep an active upload mounted when navigating between tabs. */}
+        <section hidden={activeTab !== 'logs'} className="space-y-6">
+          <LogUploader onComplete={handleUploadComplete} maxBytes={health?.max_upload_bytes}/>
+          {filters.job_id && <p className="text-sm text-muted">Showing uploaded job <button className="ml-2 underline" onClick={() => { setFilters(initialFilters); setPage(1) }}>Show all logs</button></p>}
+          {logsError && <p role="alert" className="text-error">{logsError} <button className="underline" onClick={refreshData}>Retry</button></p>}
+          <LogTable logs={logs.logs} total={logs.total} page={page} pages={logs.pages} filters={filters}
+            loading={loading} onAnalyze={analyzeLog} onFilterChange={next => { setPage(1); setFilters(next) }} onPageChange={setPage}/>
+        </section>
+        {activeTab === 'askai' && <AskAI logIds={selectedLogs} onClearSelection={() => setSelectedLogs([])} health={health}/>}
       </main>
     </div>
-  );
+  )
 }

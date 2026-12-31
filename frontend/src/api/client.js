@@ -1,121 +1,66 @@
-import axios from "axios";
+import axios from 'axios'
+import { readSSE } from './sse.js'
 
-const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+export const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '')
+const api = axios.create({ baseURL: BASE_URL, timeout: 20000 })
 
-const api = axios.create({ baseURL: BASE_URL });
+export const getToken = () => sessionStorage.getItem('log-platform-token') || ''
+export function setToken(token) {
+  if (token.trim()) sessionStorage.setItem('log-platform-token', token.trim())
+  else sessionStorage.removeItem('log-platform-token')
+}
+const authHeaders = () => getToken() ? { Authorization: `Bearer ${getToken()}` } : {}
+api.interceptors.request.use(config => {
+  Object.assign(config.headers, authHeaders())
+  return config
+})
+export function errorMessage(error) {
+  const detail = error.response?.data?.detail
+  return typeof detail === 'string' ? detail : error.message || 'Request failed'
+}
 
-/**
- * Upload a log file to the backend
- * @param {File} file - The file to upload
- * @param {Function} onProgress - Callback for upload progress (0-100)
- * @returns {Promise} Response data with jobId
- */
-export async function uploadLog(file, onProgress = () => { }) {
-  const formData = new FormData();
-  formData.append("file", file);
+export async function getHealth(signal) {
+  const response = await api.get('/health', { signal, validateStatus: code => code === 200 || code === 503 })
+  return response.data
+}
 
-  const response = await api.post("/upload-log", formData, {
-    headers: { "Content-Type": "multipart/form-data" },
-    onUploadProgress: (progressEvent) => {
-      const percent = Math.round(
-        (progressEvent.loaded / progressEvent.total) * 100
-      );
-      onProgress(percent);
+export async function uploadLog(file, onProgress = () => {}, signal) {
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await api.post('/upload-log', formData, {
+    signal, timeout: 60000,
+    onUploadProgress: ({ loaded, total }) => {
+      if (total) onProgress(Math.min(100, Math.round(loaded / total * 100)))
     },
-  });
-
-  return response.data;
+  })
+  return response.data
 }
 
-/**
- * Get job status and results
- * @param {string} jobId - The job ID to fetch
- * @returns {Promise} Job data with status and results
- */
-export async function getJob(jobId) {
-  const response = await api.get(`/jobs/${jobId}`);
-  return response.data;
+export async function getJob(jobId, signal) {
+  return (await api.get(`/jobs/${encodeURIComponent(jobId)}`, { signal })).data
 }
 
-/**
- * Fetch logs with optional filters
- * @param {Object} filters - Query filters (service, level, search, etc.)
- * @returns {Promise} Logs array and pagination info
- */
-export async function getLogs(filters = {}) {
-  const params = {};
-  for (const [k, v] of Object.entries(filters)) {
-    if (v === '' || v === null || v === undefined) continue;
-    // Legacy slider key -> backend canonical key (backend also accepts alias)
-    if (k === 'anomaly_threshold') {
-      if (Number(v) > 0) params.min_anomaly_score = v;
-      continue;
-    }
-    if (k === 'min_anomaly_score' && Number(v) <= 0) continue;
-    params[k] = v;
+export async function getLogs(filters = {}, signal) {
+  const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== '' && value != null))
+  if (Number(params.min_anomaly_score) === 0) delete params.min_anomaly_score
+  return (await api.get('/logs', { params, signal })).data
+}
+
+export async function getAnalytics(window = 'all', signal) {
+  return (await api.get('/analytics', { params: { window }, signal })).data
+}
+
+export async function askAI(query, logIds, onToken, model, signal) {
+  const response = await fetch(`${BASE_URL}/ask-ai`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ query, log_ids: logIds, model }), signal,
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    throw new Error(typeof body.detail === 'string' ? body.detail : `AI request failed (HTTP ${response.status})`)
   }
-  const response = await api.get("/logs", { params });
-  return response.data;
-}
-
-/**
- * Fetch analytics (total logs, errors, anomalies, etc.)
- * @returns {Promise} Analytics data
- */
-export async function getAnalytics() {
-  const response = await api.get("/analytics");
-  return response.data;
-}
-
-/**
- * Stream AI analysis using Server-Sent Events
- * @param {string} query - User question
- * @param {Array} logIds - Optional array of log IDs to analyze
- * @param {Function} onToken - Callback for each token received
- * @param {Function} onComplete - Callback when stream is done
- */
-export async function askAI(query, logIds = [], onToken = () => { }, onComplete = () => { }, model = 'gpt-4o') {
-  const payload = { query, log_ids: logIds, model };
-
-  try {
-    const response = await fetch(`${BASE_URL}/ask-ai`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-
-      for (let i = 0; i < lines.length - 1; i++) {
-        const line = lines[i];
-        if (line.startsWith("data: ")) {
-          try {
-            const jsonStr = line.slice(6);
-            const json = JSON.parse(jsonStr);
-            if (json.done) {
-              onComplete(json.result);
-            } else if (json.token) {
-              onToken(json.token);
-            }
-          } catch (e) {
-            console.error("Error parsing JSON:", e);
-          }
-        }
-      }
-
-      buffer = lines[lines.length - 1];
-    }
-  } catch (error) {
-    console.error("Error in askAI:", error);
-    onComplete({ error: "Failed to get AI response" });
+  if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) {
+    throw new Error('Invalid AI stream response')
   }
+  return readSSE(response.body, onToken)
 }
