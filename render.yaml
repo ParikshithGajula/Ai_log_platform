@@ -10,21 +10,25 @@ services:
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
-        value: 3.11.0
+        value: 3.11.11
       - key: MONGO_URI
         sync: false
       - key: REDIS_URL
         fromService:
-          type: redis
+          type: keyvalue
           name: ai-log-redis
           property: connectionString
       - key: CELERY_RESULT_BACKEND
         fromService:
-          type: redis
+          type: keyvalue
           name: ai-log-redis
           property: connectionString
       - key: OPENAI_API_KEY
         sync: false
+      - key: APP_API_TOKEN
+        sync: false
+      - key: REQUIRE_API_TOKEN
+        value: "true"
       - key: MAX_UPLOAD_BYTES
         value: 10485760
       - key: CORS_EXTRA_ORIGINS
@@ -37,20 +41,20 @@ services:
     name: ai-log-platform-worker
     env: python
     buildCommand: "python -m pip install --upgrade pip setuptools wheel && pip install -r backend/requirements.txt"
-    startCommand: "cd backend && celery -A celery_worker worker --loglevel=info"
+    startCommand: "cd backend && celery -A celery_worker:celery_app worker --loglevel=info --concurrency=2"
     envVars:
       - key: PYTHON_VERSION
-        value: 3.11.0
+        value: 3.11.11
       - key: MONGO_URI
         sync: false
       - key: REDIS_URL
         fromService:
-          type: redis
+          type: keyvalue
           name: ai-log-redis
           property: connectionString
       - key: CELERY_RESULT_BACKEND
         fromService:
-          type: redis
+          type: keyvalue
           name: ai-log-redis
           property: connectionString
       - key: OPENAI_API_KEY
@@ -59,7 +63,7 @@ services:
   # -------------------------
   # REDIS (Message Broker)
   # -------------------------
-  - type: redis
+  - type: keyvalue
     name: ai-log-redis
     ipAllowList: []
     plan: free # Can upgrade if needed

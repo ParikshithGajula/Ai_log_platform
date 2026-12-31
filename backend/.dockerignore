@@ -3,3 +3,6 @@ __pycache__/
 .venv/
 .env
 .env.docker
+.env.*
+tests/
+.pytest_cache/

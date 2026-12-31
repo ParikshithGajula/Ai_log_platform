@@ -7,7 +7,6 @@ import {
   CartesianGrid,
   Tooltip,
   Legend,
-  ReferenceLine,
   ResponsiveContainer,
 } from 'recharts';
 
@@ -41,8 +40,8 @@ export default function AnomalyChart({ data = [] }) {
       <ResponsiveContainer width="100%" height={300}>
         <LineChart data={normalized}>
           <CartesianGrid strokeDasharray="3 3" stroke="#21262d" />
-          <XAxis dataKey="hour" stroke="#8b949e" />
-          <YAxis stroke="#8b949e" />
+          <XAxis dataKey="hour" tick={{ fontSize: 10 }} stroke="#8b949e" />
+          <YAxis allowDecimals={false} stroke="#8b949e" />
           <Tooltip
             contentStyle={{
               backgroundColor: '#161b22',
@@ -52,12 +51,6 @@ export default function AnomalyChart({ data = [] }) {
             }}
           />
           <Legend />
-          <ReferenceLine
-            y={0.7}
-            stroke="#fbbf24"
-            strokeDasharray="5 5"
-            label="Anomaly Threshold"
-          />
           <Line
             type="monotone"
             dataKey="total_logs"

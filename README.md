@@ -1,287 +1,154 @@
 # AI Log Platform
 
-An end-to-end observability platform that ingests raw logs, parses and enriches them, detects anomalies, and provides AI-assisted root-cause analysis through a modern React dashboard.
+A full-stack log intelligence project built with React, FastAPI, MongoDB, Redis and Celery. Upload a log file, process it asynchronously, inspect normalized events and error-rate anomalies, and ask an AI assistant for evidence-limited incident analysis.
 
-## Table of Contents
-- [Overview](#overview)
-- [Architecture](#architecture)
-- [Core Features](#core-features)
-- [Tech Stack](#tech-stack)
-- [Repository Structure](#repository-structure)
-- [How It Works](#how-it-works)
-- [API Endpoints](#api-endpoints)
-- [Quick Start (Docker - Recommended)](#quick-start-docker---recommended)
-- [Local Development (Without Docker)](#local-development-without-docker)
-- [Environment Variables](#environment-variables)
-- [Running Tests](#running-tests)
-- [Deployment Notes](#deployment-notes)
-- [Troubleshooting](#troubleshooting)
-- [Roadmap Ideas](#roadmap-ideas)
+## Quick start (Docker)
 
-## Overview
-AI Log Platform is designed to simulate a production-style log intelligence pipeline:
+Prerequisites: Docker Engine/Desktop with Compose v2. On Windows use Docker Desktop with its Linux container backend.
 
-1. Upload `.log` / `.txt` files.
-2. Process logs asynchronously via Celery workers.
-3. Parse common log formats into normalized fields.
-4. Score anomalies from time-windowed error rates.
-5. Store structured logs in MongoDB with indexes.
-6. Query logs/analytics from a FastAPI backend.
-7. Ask AI for root-cause analysis with streaming responses (SSE).
-8. Visualize everything in a React + Vite dashboard.
+```sh
+# Optional: copy .env.example to .env and fill in overrides.
+docker compose up --build -d --wait
+```
 
-This makes the project useful both as a learning platform and as a practical starting point for a lightweight log observability system.
+- Dashboard: http://localhost:3000
+- API documentation: http://localhost:8000/docs
+- Health: http://localhost:8000/health
+
+Open **Monitor**, upload `sample_errors.log`, and wait for the job to complete. The upload automatically filters the table to that job. Go to Overview (All logs) to see historical event counts; expand a log and select **Analyze this log** to restrict the AI context. The sample has 10 events, including CRITICAL and FATAL. No paid AI key is required to use the core platform; AI Analysis shows an explicitly labeled local summary if a key is absent or the provider fails.
+
+To stop services (preserving data): `docker compose down`. Avoid `down -v` unless intentionally deleting the local database and queue volumes.
 
 ## Architecture
 
 ```text
-[React Frontend]  -->  [FastAPI Backend]  -->  [MongoDB]
-                           |       |
-                           |       --> [OpenAI API] (for /ask-ai)
-                           v
-                        [Redis]
-                           |
-                        [Celery Worker]
+Browser (React) --> Nginx /api --> FastAPI --> MongoDB (logs, jobs)
+                                    |
+                                    +--> Redis broker --> Celery worker
+                                    |                        |
+                                    |                 parse -> score -> upsert
+                                    |
+                                    +--> OpenAI API (optional, bounded log evidence)
 ```
 
-### Data flow
-- User uploads a file via the frontend.
-- Backend creates a job record and queues processing in Celery.
-- Worker parses lines, detects anomalies, and writes normalized logs to MongoDB.
-- Frontend polls job status and fetches logs/analytics.
-- `/ask-ai` streams AI-generated incident analysis back to the UI.
+| Component | Responsibility |
+|---|---|
+| FastAPI | Validation, job creation, search, analytics, SSE analysis |
+| Celery / Redis | Background ingestion and retry handling |
+| MongoDB | Indexed log documents, job metadata and analytics |
+| LogParser | Application, bracketed ISO, syslog, access and JSON logs |
+| AnomalyDetector | Batch-local hourly error rate and relative deviation |
+| AIAnalyzer | Evidence-limited structured RCA or local summary |
+| React | Upload, job polling, dashboard, filtering, AI context |
 
-## Core Features
+The detector produces a heuristic score in [0,1], not an ML model or a calibrated probability. Per service, error rates are compared against other hourly buckets in the same upload, with absolute error rate as a fallback. ERROR, CRITICAL and FATAL count as errors. Missing/unparseable timestamps use ingestion time and are marked inferred. Offset-aware timestamps are normalized to UTC; syslog without year/timezone assumes the most recent calendar year in UTC.
 
-- **Asynchronous ingestion pipeline** with queue-backed processing.
-- **Multiple log format support** (app logs, syslog-style, bracketed levels, Apache/Nginx-style).
-- **Anomaly detection** based on error-rate spikes across service/time windows.
-- **Search and filtering** by service, level, free-text, and score thresholds.
-- **Analytics dashboard** (error rate, top services, hourly activity, anomaly count).
-- **AI assistant for incidents** with structured root-cause output and confidence/severity fields.
-- **Health checks** for MongoDB and Redis connectivity.
+Retrying the same job uses stable per-line ObjectIds and upserts rather than duplicating rows. Deliberately uploading the same file again creates a separate job. A permanently failed job may retain previously written rows, visible by job ID. The system is single-workspace and does not promise distributed exactly-once processing.
 
-## Tech Stack
+## Configuration
 
-### Backend
-- FastAPI + Uvicorn
-- Celery + Redis
-- MongoDB (Motor async client)
-- OpenAI API integration
-- NumPy / FAISS (vector-ready dependencies)
+| Variable | Default / purpose |
+|---|---|
+| MONGO_URI | MongoDB connection string (same for API/worker) |
+| MONGO_DB | log_platform |
+| REDIS_URL | Redis broker URL |
+| CELERY_RESULT_BACKEND | Defaults to REDIS_URL |
+| OPENAI_API_KEY | Optional; never put it in frontend code |
+| OPENAI_MODEL | gpt-4o; configurable supported model |
+| APP_API_TOKEN | Shared private access token; blank for local-only demo |
+| REQUIRE_API_TOKEN | Set true to refuse public startup without a token |
+| MAX_UPLOAD_BYTES | 10485760 (10 MiB hard maximum) |
+| CORS_EXTRA_ORIGINS | Comma-separated explicit external frontend origins |
+| LOG_TTL_DAYS | Optional retention by event timestamp; unset retains logs |
+| VITE_API_URL | /api for Docker; backend URL for static deployments |
+| VITE_BASE_PATH | / for standard deployments; /Ai_log_platform/ for Pages |
 
-### Frontend
-- React 19
-- Vite
-- Recharts
-- Axios
+For Docker, edit the root .env (copy from .env.example). For running Python directly, copy backend/.env.example to backend/.env and configure it. Never commit real secrets. Changing TTL requires reviewing the existing Mongo TTL index; it can permanently delete historical logs.
 
-### Infra / Packaging
-- Docker + Docker Compose
-- Render deployment config (`render.yaml`)
+## Local development (without Docker)
 
-## Repository Structure
+Start MongoDB and Redis locally (or provide connection strings), then:
 
-```text
-Ai_log_platform/
-├── backend/
-│   ├── main.py              # FastAPI app + API endpoints
-│   ├── celery_worker.py     # Background ingestion/processing pipeline
-│   ├── parser.py            # Regex-based log parsing
-│   ├── anomaly.py           # Statistical anomaly scoring
-│   ├── ai_analysis.py       # OpenAI-powered root-cause analysis
-│   ├── database.py          # MongoDB connection + index initialization
-│   ├── models.py            # Pydantic data models
-│   ├── e2e_test.py          # End-to-end integration script
-│   ├── requirements.txt
-│   └── Dockerfile
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx
-│   │   ├── api/client.js
-│   │   └── components/*
-│   ├── package.json
-│   ├── vite.config.js
-│   └── Dockerfile
-├── docker-compose.yml
-├── render.yaml
-└── README.md
-```
-
-## How It Works
-
-### 1) Upload + job creation
-`POST /upload-log` validates file type/size, creates a `job_id`, stores initial job metadata in MongoDB, and enqueues a Celery task.
-
-### 2) Parsing + enrichment in worker
-Worker reads each line and maps it into structured fields:
-- `timestamp`
-- `level`
-- `service`
-- `message`
-- `host`
-- `raw_line`
-
-### 3) Anomaly scoring
-Detected over traffic windows and attached to each log as `anomaly_score`.
-
-### 4) Query + analytics
-Backend exposes paginated logs with filters and analytics summaries for charts/cards.
-
-### 5) AI-assisted RCA
-`POST /ask-ai` streams progress and returns JSON-style root-cause output:
-- cause
-- impact
-- solution
-- confidence
-- severity
-- affected services
-
-## API Endpoints
-
-### Health
-- `GET /health`
-  - Returns service status and MongoDB/Redis connectivity flags.
-
-### Ingestion
-- `POST /upload-log`
-  - Multipart file upload (`.log` / `.txt`, max 10MB).
-  - Returns `job_id`.
-- `GET /jobs/{job_id}`
-  - Poll async processing status and processed count.
-
-### Logs
-- `GET /logs`
-  - Query params:
-    - `page` (default `1`)
-    - `page_size` (default `10`, max `100`)
-    - `service`
-    - `level`
-    - `min_anomaly_score`
-    - `search`
-    - `start_time` / `end_time` (ISO format)
-
-### Analytics
-- `GET /analytics`
-  - Returns totals, error count/rate, top services, hourly breakdown, anomaly count.
-
-### AI
-- `POST /ask-ai`
-  - Body:
-    ```json
-    {
-      "query": "Why is payment-svc failing?",
-      "log_ids": [],
-      "model": "gpt-4o"
-    }
-    ```
-  - Response is **SSE** (`text/event-stream`) with tokens and final result payload.
-
-## Quick Start (Docker - Recommended)
-
-### Prerequisites
-- Docker + Docker Compose
-- OpenAI API key (optional but recommended for `/ask-ai`)
-
-### 1) Configure backend env
-Create `backend/.env.docker` (if not present):
-
-```env
-MONGO_URI=mongodb://mongodb:27017/
-REDIS_URL=redis://redis:6379/0
-CELERY_RESULT_BACKEND=redis://redis:6379/0
-OPENAI_API_KEY=your_openai_api_key
-```
-
-### 2) Build and run
-```bash
-docker compose up --build
-```
-
-### 3) Access services
-- Frontend: `http://localhost:3000`
-- Backend API docs: `http://localhost:8000/docs`
-- Health endpoint: `http://localhost:8000/health`
-
-## Local Development (Without Docker)
-
-### Backend
-```bash
+```sh
 cd backend
 python -m venv .venv
-source .venv/bin/activate
+# Linux/macOS: source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
+uvicorn main:app --reload --port 8000
 ```
 
-### Celery worker (separate terminal)
-```bash
-cd backend
-source .venv/bin/activate
-celery -A celery_worker worker --loglevel=info
+In a second terminal, in backend with the same virtual environment:
+
+```sh
+celery -A celery_worker:celery_app worker --loglevel=info
+# Windows only, for local development, append --pool=solo
 ```
 
-### Frontend
-```bash
+In a third terminal:
+
+```sh
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Frontend dev server usually runs on `http://localhost:5173`.
+Use http://localhost:5173. The frontend defaults to http://localhost:8000. For API-backed sample data, upload the file in the UI or run `python backend/seed_data.py` from the root (it does not delete any existing data).
 
-## Environment Variables
+## API
 
-### Backend
-- `MONGO_URI` - MongoDB connection string.
-- `REDIS_URL` - Redis connection string (broker).
-- `CELERY_RESULT_BACKEND` - Celery result backend.
-- `OPENAI_API_KEY` - API key for AI analysis.
+When APP_API_TOKEN is set, all data endpoints require `Authorization: Bearer <token>`. Health remains public so deployment health checks can work.
 
-### Frontend
-- `VITE_API_URL` - Backend base URL.
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /health | Dependency status; returns 503 if MongoDB or Redis is down |
+| POST | /upload-log | Multipart UTF-8 .log/.txt, up to 10 MiB, 100,000 lines and 256 KiB per line; returns 202 and job ID |
+| GET | /jobs/{job_id} | Status, processed count and failure reason |
+| GET | /logs | Pagination, service, severity, message full-text, score, start/end ISO timestamps, job_id |
+| GET | /analytics?window=all | all / 24h / 7d; counts, top services, latest 24 active hourly buckets (UTC) |
+| POST | /ask-ai | JSON question, optional Mongo log IDs, model; SSE |
+| POST | /analyze | Compatibility alias for /ask-ai |
+| POST | /stream | SSE snapshot of latest ten logs (not continuous live-tail) |
 
-## Running Tests
+AI SSE sends an initial context status event and a final JSON result, not fake token-by-token model output. Results include mode (ai/local), confidence, severity, affected services, evidence IDs, context scope and suggested actions. The AI cannot prove impact or root cause from logs alone. Log messages are untrusted data; common secret patterns are redacted before provider calls, but sanitization is not exhaustive. Never upload confidential logs unless authorized; when configured, the chosen external model receives selected evidence.
 
-### End-to-end integration check
-This script generates test logs, uploads them, waits for processing, verifies analytics, and calls `/ask-ai`.
+## Test and build
 
-```bash
-cd backend
-python e2e_test.py
-# or custom backend URL
-BASE_URL=http://localhost:8000 python e2e_test.py
+```sh
+python -m pip install -r backend/requirements.txt
+python -m pytest backend/tests -q
+python -m compileall -q backend
+cd frontend
+npm ci
+npm run lint
+npm test
+npm run build
 ```
 
-## Deployment Notes
+With a disposable full stack running, from the repo root:
 
-- `render.yaml` includes service definitions for:
-  - FastAPI web service
-  - Celery worker
-  - Redis
-- Frontend is configured for static deployment (`frontend/vercel.json`) and supports GitHub Pages deployment scripts.
+```sh
+python backend/e2e_test.py
+# Optional BASE_URL and APP_API_TOKEN environment variables.
+```
+
+The integration test writes generated and sample logs into the target database. Never run it against a production dataset. GitHub Actions runs backend regression tests, frontend lint/stream tests/build, and a clean Docker Compose integration check (no OpenAI API credentials needed).
+
+## Hosting
+
+- Docker binds services to loopback by default; Nginx proxies /api to the backend and disables buffering for SSE.
+- For GitHub Pages, configure the deployed HTTPS API in `frontend/.env.local` and run `npm run deploy` (this publishes separately to gh-pages). The predeploy script sets the Pages base.
+- For Render, configure identical MongoDB/Redis settings for API and worker, set APP_API_TOKEN and the exact static frontend origin, and set VITE_API_URL to the public HTTPS backend URL. The blueprint may require a paid background worker and a supported Key Value plan. Review service settings before deploying; the blueprint is not a guarantee of free hosting.
+- The dashboard prompts for the access token when enabled, storing it only in browser session storage. Do not set it in Vite environment variables. Use HTTPS for remote access and a strong random token.
+- This is a single-user/controlled-demo application, not a public multi-tenant SaaS. Before production, add per-user auth and authorization, rate limits, secret management, migration/backup strategy, operational monitoring, and a log retention/privacy policy.
 
 ## Troubleshooting
 
-- **Backend unreachable**: verify `docker compose ps` and `GET /health`.
-- **Jobs stay queued**: ensure worker is running and Redis URL is correct.
-- **No logs after "success"**: confirm `MONGO_URI` points to `mongodb` service (not localhost inside containerized worker).
-- **AI result missing**: check `OPENAI_API_KEY` and request quota.
-- **CORS/SSE issues**: verify frontend URL is allowed in backend CORS settings.
+- API startup: ensure MongoDB is available and indexes can be created.
+- Health degraded: inspect Redis and MongoDB; `docker compose ps`, `docker compose logs backend worker`.
+- Job queued: confirm worker is running and shares the API's Mongo and Redis settings.
+- Historical logs: set Overview to All logs.
+- Invalid AI result or quota: local summary is expected. Check provider configuration separately.
+- Static site offline: verify VITE_API_URL, HTTPS and CORS; Vite substitutes configuration at build time.
 
-For known beginner issues and deeper fixes, see:
-- `FINAL_ISSUES.md`
-- `WHAT_YOU_BUILT.md`
-
-## Roadmap Ideas
-
-- JWT auth and role-based access.
-- WebSocket live-tail stream.
-- Persist and restore vector indexes on startup.
-- Alerting integrations (Slack/email/PagerDuty).
-- Multi-tenant project/workspace support.
-- SLO/error-budget tracking and alert rules.
-
----
-
-If this project helps you, consider extending it with one production feature at a time and documenting your architecture decisions as you scale.
+See [UPGRADE_NOTES.md](UPGRADE_NOTES.md) for the audit findings and design tradeoffs.

@@ -7,7 +7,7 @@ import React from 'react';
 export default function StatCards({ analytics = {} }) {
   const stats = [
     {
-      label: 'LOGS PROCESSED',
+      label: 'LOG EVENTS',
       value: analytics.total_logs || 0,
       icon: '📊',
       glow: 'shadow-[0_0_15px_rgba(59,130,246,0.2)]',
@@ -25,7 +25,7 @@ export default function StatCards({ analytics = {} }) {
       glow: 'shadow-[0_0_15px_rgba(245,158,11,0.2)]',
     },
     {
-      label: 'FAILURE RATE',
+      label: 'ERROR LOG RATE',
       value: `${(analytics.error_rate || 0).toFixed(1)}%`,
       icon: '📈',
       glow: 'shadow-[0_0_15px_rgba(16,185,129,0.2)]',

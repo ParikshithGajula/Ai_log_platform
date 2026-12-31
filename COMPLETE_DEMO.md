@@ -1,5 +1,7 @@
 # AI Log Platform - Complete Sample Output
 
+> Historical prototype notes. These examples are illustrative, not current verification results. See [README.md](README.md) and [UPGRADE_NOTES.md](UPGRADE_NOTES.md) for the current implementation and commands.
+
 ## Overview
 This document demonstrates the complete output pipeline of the AI Log Platform with real sample data from `sample_errors.log`.
 

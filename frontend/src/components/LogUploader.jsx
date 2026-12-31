@@ -1,160 +1,105 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { uploadLog, getJob } from '../api/client';
+import { useEffect, useRef, useState } from 'react'
+import { uploadLog, getJob, errorMessage } from '../api/client'
 
-export default function LogUploader({ onComplete }) {
-  const [file, setFile] = useState(null);
-  const [status, setStatus] = useState("Queued");
-  const [progress, setProgress] = useState(0);
-  const [jobId, setJobId] = useState(null);
-  const [displayText, setDisplayText] = useState("");
-  const [isDragging, setIsDragging] = useState(false);
-  const intervalRef = useRef(null);
+export default function LogUploader({ onComplete, maxBytes = 10 * 1024 * 1024 }) {
+  const [file, setFile] = useState(null)
+  const [status, setStatus] = useState('Idle')
+  const [progress, setProgress] = useState(0)
+  const [jobId, setJobId] = useState(null)
+  const [message, setMessage] = useState('')
+  const [dragging, setDragging] = useState(false)
+  const uploadController = useRef(null)
+  const input = useRef(null)
+  const busy = status === 'Uploading' || status === 'Processing'
 
+  useEffect(() => () => uploadController.current?.abort(), [])
   useEffect(() => {
-    if (status === "Processing" && jobId) {
-      intervalRef.current = setInterval(async () => {
-        try {
-          const job = await getJob(jobId);
-          if (job.status === "completed") {
-            setStatus("Completed");
-            setProgress(100);
-            setDisplayText(`Successfully processed ${job.processed_count || 0} logs.`);
-            clearInterval(intervalRef.current);
-            if (onComplete) onComplete();
-          } else if (job.status === "failed") {
-            setStatus("Failed");
-            setDisplayText(`Processing failed: ${job.error || "Unknown error"}`);
-            clearInterval(intervalRef.current);
-          }
-        } catch (error) {
-          console.error("Error fetching job:", error);
+    if (status !== 'Processing' || !jobId) return
+    const controller = new AbortController()
+    let timeout
+    const deadline = Date.now() + 12 * 60 * 1000
+    async function poll() {
+      if (controller.signal.aborted) return
+      if (Date.now() >= deadline) {
+        setStatus('Paused')
+        setMessage('Processing is taking longer than expected. Resume checking the job; do not re-upload yet.')
+        return
+      }
+      try {
+        const job = await getJob(jobId, controller.signal)
+        if (controller.signal.aborted) return
+        if (job.status === 'completed') {
+          setStatus('Completed')
+          setMessage(`Processed ${job.processed_count || 0} logs.`)
+          onComplete?.(job)
+          return
         }
-      }, 2000);
+        if (job.status === 'failed') {
+          setStatus('Failed')
+          setMessage(job.error || 'Processing failed.')
+          return
+        }
+        setMessage(`${job.status} · ${job.processed_count || 0} logs stored`)
+      } catch (error) {
+        if (controller.signal.aborted) return
+        setMessage(`Checking job again… ${errorMessage(error)}`)
+      }
+      timeout = setTimeout(poll, 2000)
     }
+    poll()
+    return () => { clearTimeout(timeout); controller.abort() }
+  }, [jobId, status, onComplete])
 
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [status, jobId, onComplete]);
-
-  const handleFileSelect = (e) => {
-    const selectedFile = e.target.files[0];
-    if (selectedFile) {
-      setFile(selectedFile);
-      setStatus("Queued");
-      setProgress(0);
-      setJobId(null);
-      setDisplayText("");
+  const selectFile = selected => {
+    if (busy || !selected) return
+    setJobId(null)
+    setProgress(0)
+    if (!/\.(log|txt)$/i.test(selected.name) || !selected.size || selected.size > maxBytes) {
+      setFile(null)
+      setStatus('Failed')
+      setMessage(`Choose a nonempty .log or .txt file up to ${(maxBytes / 1048576).toFixed(1)} MB.`)
+      return
     }
-  };
+    setFile(selected)
+    setStatus('Ready')
+    setMessage('')
+  }
 
-  const handleDrop = (e) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const droppedFile = e.dataTransfer.files[0];
-    if (droppedFile) {
-      setFile(droppedFile);
-      setStatus("Queued");
-      setProgress(0);
-      setJobId(null);
-      setDisplayText("");
-    }
-  };
-
-  const handleUpload = async () => {
-    if (!file) return;
-    setStatus("Uploading");
-    setProgress(0);
-    setJobId(null);
-    setDisplayText("");
-
+  async function handleUpload() {
+    if (!file || busy) return
+    const controller = new AbortController()
+    uploadController.current = controller
+    setStatus('Uploading')
+    setProgress(0)
+    setMessage('Uploading file…')
     try {
-      const result = await uploadLog(file, (percent) => {
-        setProgress(percent);
-      });
-      setJobId(result.job_id);
-      setStatus("Processing");
-      setDisplayText("Analyzing log patterns...");
+      const result = await uploadLog(file, setProgress, controller.signal)
+      setJobId(result.job_id)
+      setStatus('Processing')
+      setMessage('Queued for processing…')
     } catch (error) {
-      setStatus("Failed");
-      setDisplayText(`Upload failed: ${error.message}`);
+      if (controller.signal.aborted) return
+      setStatus('Failed')
+      setMessage(errorMessage(error))
     }
-  };
+  }
 
-  return (
-    <div className={`glass-card p-1 ${isDragging ? 'ring-2 ring-accent ring-offset-4 ring-offset-bg' : ''} transition-all duration-300`}>
-      <div
-        onDrop={handleDrop}
-        onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-        onDragLeave={() => setIsDragging(false)}
-        className={`upload-zone px-8 py-12 text-center rounded-[0.9rem] ${isDragging ? 'active' : ''}`}
-      >
-        <div className="mb-6">
-          <div className="text-4xl mb-4 animate-float inline-block">🛸</div>
-          <h3 className="text-lg font-bold mb-1 tracking-tight">Transmission Uplink</h3>
-          <p className="text-muted text-xs uppercase tracking-widest font-semibold mb-6 italic opacity-60">Upload system logs for AI scanning</p>
-
-          <input
-            type="file"
-            onChange={handleFileSelect}
-            disabled={status === "Uploading" || status === "Processing"}
-            className="hidden"
-            id="file-input"
-          />
-          <label
-            htmlFor="file-input"
-            className={`cursor-pointer px-8 py-3 bg-white/5 border border-white/10 rounded-xl font-bold text-sm hover:bg-white/10 transition-all ${status !== 'Queued' ? 'opacity-50 pointer-events-none' : ''}`}
-          >
-            Select System Log
-          </label>
-        </div>
-
-        {file && status === "Queued" && (
-          <div className="max-w-md mx-auto p-4 bg-accent/5 rounded-xl border border-accent/20 animate-fadeIn">
-            <div className="flex items-center justify-between text-left">
-              <div>
-                <p className="text-[10px] font-bold text-accent uppercase tracking-wider mb-1">Target Identified</p>
-                <div className="text-sm font-mono truncate max-w-[200px]">{file.name}</div>
-              </div>
-              <div className="text-xs text-muted font-mono">{(file.size / 1024).toFixed(1)} KB</div>
-            </div>
-            <button
-              onClick={handleUpload}
-              className="w-full mt-4 btn-primary text-sm uppercase tracking-widest"
-            >
-              Initiate Upload
-            </button>
-          </div>
-        )}
-
-        {(status === "Uploading" || status === "Processing") && (
-          <div className="max-w-md mx-auto mt-6 animate-fadeIn">
-            <div className="flex justify-between items-end mb-2">
-              <span className="text-[10px] font-bold uppercase tracking-[0.2em]">{status}</span>
-              <span className="text-sm font-mono text-accent">{progress}%</span>
-            </div>
-            <div className="w-full h-1.5 bg-white/5 rounded-full overflow-hidden border border-white/5">
-              <div
-                className="h-full bg-gradient-to-r from-[#10b981] via-[#00d4ff] to-[#10b981] bg-[length:200%_100%] animate-loading transition-all duration-300"
-                style={{ width: `${progress}%` }}
-              ></div>
-            </div>
-            <p className="text-[11px] text-muted italic mt-3">{displayText}</p>
-          </div>
-        )}
-
-        {status === "Completed" && (
-          <div className="max-w-md mx-auto mt-6 p-4 bg-success/5 border border-success/20 rounded-xl animate-scaleIn">
-            <div className="flex items-center gap-3 text-success">
-              <span className="text-xl">✅</span>
-              <div className="text-left">
-                <p className="text-[10px] font-bold uppercase tracking-widest">Scanning Complete</p>
-                <p className="text-sm font-medium">{displayText}</p>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+  return <div className="glass-card">
+    <div className={`upload-zone p-6 text-center ${dragging ? 'active' : ''}`}
+      onDragOver={e => { e.preventDefault(); if (!busy) setDragging(true) }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={e => { e.preventDefault(); setDragging(false); selectFile(e.dataTransfer.files[0]) }}>
+      <h3 className="text-lg font-bold">Upload logs</h3>
+      <p className="text-muted text-sm mb-4">UTF-8 .log or .txt · up to {(maxBytes / 1048576).toFixed(1)} MB</p>
+      <input ref={input} type="file" accept=".log,.txt" disabled={busy} className="sr-only"
+        aria-label="Choose log file" onChange={e => { selectFile(e.target.files[0]); e.target.value = '' }}/>
+      <button onClick={() => input.current?.click()} disabled={busy} className="px-4 py-2 bg-white/5 border border-border rounded-lg disabled:opacity-50">Select file</button>
+      {file && <p className="mt-3 break-all font-mono text-sm">{file.name} · {(file.size / 1024).toFixed(1)} KB</p>}
+      {file && ['Ready', 'Failed'].includes(status) && <button onClick={handleUpload} className="btn-primary mt-4">Upload</button>}
+      {status === 'Uploading' && <progress className="block mx-auto mt-4 w-full max-w-sm" value={progress} max="100"/>}
+      {message && <p role={status === 'Failed' ? 'alert' : 'status'} className={`mt-3 text-sm ${status === 'Failed' ? 'text-error' : 'text-muted'}`}>{message}</p>}
+      {jobId && <p className="text-xs text-muted break-all mt-2">Job: {jobId}</p>}
+      {status === 'Paused' && <button className="btn-primary mt-4" onClick={() => setStatus('Processing')}>Resume checking</button>}
     </div>
-  );
+  </div>
 }
